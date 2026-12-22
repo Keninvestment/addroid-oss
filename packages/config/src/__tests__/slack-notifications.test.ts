@@ -124,7 +124,7 @@ test("sanitizeForSlack は string 以外を空文字に正規化する", () => {
 // Builders — header / kind 一致
 // =====================================================================
 
-test("buildSlackNotificationMessage は 13 種別すべての header を返す", () => {
+test("buildSlackNotificationMessage は 14 種別すべての header を返す", () => {
   const cases: SlackNotificationPayload[] = [
     {
       kind: "pr.opened",
@@ -208,6 +208,10 @@ test("buildSlackNotificationMessage は 13 種別すべての header を返す",
         adAccountKey: "demo-account",
         errorMessage: "Meta API returned 400",
       },
+    },
+    {
+      kind: "apply.needs_review",
+      data: { applyJobId: "apply_xyz" },
     },
     {
       kind: "cron.failed",
@@ -394,6 +398,18 @@ test("buildSlackNotificationMessage は apply.failed の context に GitOps 影�
   const all = blockTexts(msg).join("\n");
   assert.ok(all.includes("GitOps polling"));
   assert.ok(all.includes("通常通り稼働"));
+});
+
+test("buildSlackNotificationMessage は apply.needs_review に結果不明と自動再実行なしを明示する", () => {
+  const msg = buildSlackNotificationMessage({
+    kind: "apply.needs_review",
+    data: { applyJobId: "apply_xyz", prNumber: 7, repoFullName: "example/ops" },
+  });
+  const all = blockTexts(msg).join("\n");
+  assert.ok(all.includes("apply_xyz"));
+  assert.ok(all.includes("#7"));
+  assert.ok(all.includes("反映されたか分かりません"));
+  assert.ok(all.includes("自動では再実行しません"));
 });
 
 // regression fix: 4 つの failure 種別がそれぞれ

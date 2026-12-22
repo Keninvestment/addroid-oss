@@ -66,6 +66,7 @@ import {
   type WorkerSlackNotifier,
 } from "./lib/slack-notifier-runtime.js";
 import type { SlackNotificationPayload } from "@addroid/config";
+import { notifyIfApplyNeedsReview } from "./lib/apply-review-notification.js";
 import { resolveGithubAdapter } from "./lib/github-adapter-wiring.js";
 import { resolveExecutionMode } from "./lib/execution-mode-resolution.js";
 import { createLocalDirAdsLoaderFromEnv } from "./lib/apply-source.js";
@@ -1307,6 +1308,22 @@ export async function startWorker(opts: StartWorkerOptions = {}): Promise<Worker
         `[worker] received ${APPLY_JOB_NAME} job: ${job.id} (apply_job=${applyJobId})`
       );
       const startedAt = Date.now();
+      const reviewedApplyJobId = applyJobId;
+      const notifyIfNeedsReview = async (): Promise<boolean> => {
+        const needsReview = await notifyIfApplyNeedsReview({
+          prisma,
+          applyJobId: reviewedApplyJobId,
+          loadMeta: () => loadApplyNotificationMeta(prisma, reviewedApplyJobId),
+          applyUrl: buildWebUrl(webBaseUrl, `/apply/${reviewedApplyJobId}`),
+          send: sendSlackNotification,
+        });
+        if (needsReview) {
+          log.error(
+            `[worker] execute_apply ${reviewedApplyJobId}: outcome unknown, needs human review (not re-executed)`
+          );
+        }
+        return needsReview;
+      };
       try {
         const summary = await runExecuteApply({
           applyJobId,
@@ -1316,6 +1333,7 @@ export async function startWorker(opts: StartWorkerOptions = {}): Promise<Worker
           executor: applyExecutorSelection.executor,
           lockProvider: adAccountLockProvider,
         });
+        if (summary.state === "failed" && (await notifyIfNeedsReview())) continue;
         if (summary.replaySkipped) continue;
         log.info(
           `[worker] execute_apply ${applyJobId}: ${summary.state} (succeeded=${summary.succeeded}, failed=${summary.failed}, skipped=${summary.skipped}, paused-rewrites=${summary.pausedRewrites})`
@@ -1401,6 +1419,8 @@ export async function startWorker(opts: StartWorkerOptions = {}): Promise<Worker
         log.error(
           `[worker] execute_apply ${applyJobId} crashed: ${(err as Error).message}`
         );
+        // Already quarantined: keep the needsReview record and its reason.
+        if (await notifyIfNeedsReview()) continue;
         try {
           await prisma.applyJob.update({
             where: { id: applyJobId },

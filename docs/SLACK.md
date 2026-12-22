@@ -91,6 +91,7 @@ Activate のみ別の承認境界 (`approval_records` の `decisionSource="slack
 - PR opened (improvement_pr / 手動 PR)
 - Daily report / Budget guard 結果
 - Apply 完了 / 失敗 / 承認待ち
+- Apply の結果不明 (要確認。自動では再実行しない)
 - Activate 完了 / 失敗
 - Rate limit warning (Meta API throttling)
 - Auth revoked (token expire / Meta sandbox mode 強制切替)
