@@ -356,13 +356,16 @@ export async function syncAndScheduleAutomationRules(opts: {
   for (const row of rows) {
     if (!validRuleIds.has(row.key) || !row.enabled || !row.schedule.trim()) {
       if (row.scheduledJobId) {
-        await opts.boss
+        const cancelled = await opts.boss
           .cancel(AUTOMATION_RULE_JOB_NAME, row.scheduledJobId)
-          .catch(() => undefined);
-        await opts.prisma.automationRule.update({
-          where: { id: row.id },
-          data: { scheduledJobId: null, nextRunAt: null },
-        });
+          .then(() => true)
+          .catch(() => false);
+        if (cancelled) {
+          await opts.prisma.automationRule.update({
+            where: { id: row.id },
+            data: { scheduledJobId: null, nextRunAt: null },
+          });
+        }
       }
       continue;
     }
@@ -411,9 +414,17 @@ export async function scheduleAutomationRuleNextRun(opts: {
     );
     const reservedFor = job ? reusableReservationSlot(job, rule.schedule, now) : null;
     if (reservedFor) return { jobId: rule.scheduledJobId, nextRunAt: reservedFor };
-    await opts.boss
-      .cancel(AUTOMATION_RULE_JOB_NAME, rule.scheduledJobId)
-      .catch(() => undefined);
+    // Only cancel a live reservation, and let cancel errors propagate so we
+    // never leave an old reservation active alongside a newly created one.
+    if (
+      job &&
+      job.state !== "completed" &&
+      job.state !== "failed" &&
+      job.state !== "cancelled" &&
+      job.state !== "expired"
+    ) {
+      await opts.boss.cancel(AUTOMATION_RULE_JOB_NAME, rule.scheduledJobId);
+    }
   }
   const jobId = await opts.boss.send(
     AUTOMATION_RULE_JOB_NAME,

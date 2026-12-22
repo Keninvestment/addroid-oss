@@ -14,9 +14,12 @@ export async function notifyIfApplyNeedsReview(opts: {
   applyUrl?: string;
   send: (payload: SlackNotificationPayload) => Promise<void>;
 }): Promise<boolean> {
-  const row = await opts.prisma.applyJob
-    .findUnique({ where: { id: opts.applyJobId }, select: { result: true } })
-    .catch(() => null);
+  // Let DB lookup failures propagate so the queue retries notification delivery
+  // (replaySkipped prevents Meta re-execution on redelivery).
+  const row = await opts.prisma.applyJob.findUnique({
+    where: { id: opts.applyJobId },
+    select: { result: true },
+  });
   const result = row?.result as { needsReview?: unknown } | null | undefined;
   if (result?.needsReview !== true) return false;
 

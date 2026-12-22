@@ -53,6 +53,7 @@ rules:
   const jobs = new Map<string, Job>();
   const calls = { send: 0, cancel: [] as string[] };
   let lookupError: Error | null = null;
+  let cancelError: Error | null = null;
   const prisma = {
     automationRule: {
       async upsert(args: { update: { enabled: boolean; schedule: string } }) {
@@ -85,6 +86,7 @@ rules:
     },
     async cancel(_name: string, id: string) {
       calls.cancel.push(id);
+      if (cancelError) throw cancelError;
       const job = jobs.get(id);
       if (job) job.state = "cancelled";
     },
@@ -98,6 +100,7 @@ rules:
   return {
     row, jobs, calls, define,
     failLookup: (err: Error | null) => { lookupError = err; },
+    failCancel: (err: Error | null) => { cancelError = err; },
     sync: (now: Date) => syncAndScheduleAutomationRules({ ...base, now }),
     run: (jobId: string) => runScheduledAutomationRuleJob({
       ...base, ruleId: "rule_1", jobId, insightsProvider: {} as never, mutationExecutor: null,
@@ -190,4 +193,34 @@ test("a failed reservation lookup leaves the reservation untouched", async (t) =
   assert.equal(h.calls.send, 1);
   assert.deepEqual(h.calls.cancel, []);
   assert.equal(h.row.scheduledJobId, "job_1");
+});
+
+test("a failed cancel during schedule change keeps the existing reservation without duplicating", async (t) => {
+  const h = makeHarness(t);
+  await h.sync(BEFORE);
+  h.define("*/10 * * * *");
+  h.failCancel(new Error("cancel failed"));
+  assert.deepEqual(await h.sync(BEFORE), { loaded: 1, scheduled: 0 });
+  assert.deepEqual(h.calls.cancel, ["job_1"]);
+  assert.equal(h.calls.send, 1);
+  assert.equal(h.row.scheduledJobId, "job_1");
+  // Next sync succeeds once cancel recovers.
+  h.failCancel(null);
+  assert.deepEqual(await h.sync(BEFORE), { loaded: 1, scheduled: 1 });
+  assert.equal(h.calls.send, 2);
+  assert.equal(h.row.scheduledJobId, "job_2");
+});
+
+test("a failed cancel during disable keeps scheduledJobId until cancel succeeds", async (t) => {
+  const h = makeHarness(t);
+  await h.sync(BEFORE);
+  h.define("*/15 * * * *", false);
+  h.failCancel(new Error("cancel failed"));
+  await h.sync(BEFORE);
+  assert.deepEqual(h.calls.cancel, ["job_1"]);
+  assert.equal(h.row.scheduledJobId, "job_1");
+  // Next sync reconciles and clears scheduledJobId once cancel succeeds.
+  h.failCancel(null);
+  await h.sync(BEFORE);
+  assert.equal(h.row.scheduledJobId, null);
 });

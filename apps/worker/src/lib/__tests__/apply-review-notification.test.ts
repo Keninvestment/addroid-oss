@@ -53,17 +53,24 @@ test("missing PR metadata does not suppress the needs_review notification", asyn
   assert.equal(sent.length, 1);
 });
 
-test("ordinary failures and unreadable rows fall through to the existing path", async () => {
+test("ordinary failures and missing rows fall through to the existing path", async () => {
   for (const find of [
     async () => ({ result: { reason: "loader_error" } }),
     async () => ({ result: null }),
     async () => null,
-    async () => {
-      throw new Error("db down");
-    },
   ]) {
     const { notified, sent } = await run(find);
     assert.equal(notified, false);
     assert.equal(sent.length, 0);
   }
+});
+
+test("DB lookup failure propagates so queue redelivery can retry notification", async () => {
+  await assert.rejects(
+    () =>
+      run(async () => {
+        throw new Error("db down");
+      }),
+    /db down/,
+  );
 });
