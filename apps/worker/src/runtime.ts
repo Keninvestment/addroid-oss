@@ -1297,6 +1297,7 @@ export async function startWorker(opts: StartWorkerOptions = {}): Promise<Worker
         log.warn(
           `[worker] failed to resolve apply_job for pg-boss job ${job.id}: ${(err as Error).message}`
         );
+        throw err;
       }
       if (!applyJobId) {
         log.warn(

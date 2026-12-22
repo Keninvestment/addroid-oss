@@ -420,8 +420,7 @@ export async function scheduleAutomationRuleNextRun(opts: {
       job &&
       job.state !== "completed" &&
       job.state !== "failed" &&
-      job.state !== "cancelled" &&
-      job.state !== "expired"
+      job.state !== "cancelled"
     ) {
       await opts.boss.cancel(AUTOMATION_RULE_JOB_NAME, rule.scheduledJobId);
     }
