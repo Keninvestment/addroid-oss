@@ -16,6 +16,7 @@
 //   - improvement_pr.failed       (Regression fix)
 //   - apply.completed
 //   - apply.failed
+//   - apply.needs_review          (結果不明の Apply。人の確認が必要)
 //   - cron.failed                 (Regression fix: 未分類の cron handler crash)
 //   - rate_limit.warning
 //   - auth.revoked
@@ -61,6 +62,7 @@ export type SlackNotificationKind =
   | "improvement_pr.failed"
   | "apply.completed"
   | "apply.failed"
+  | "apply.needs_review"
   | "cron.failed"
   | "rate_limit.warning"
   | "auth.revoked";
@@ -159,6 +161,15 @@ export interface ApplyFailedData {
   applyUrl?: string;
 }
 
+/** 前回の実行結果が不明なまま隔離された Apply (`result.needsReview`)。 */
+export interface ApplyNeedsReviewData {
+  applyJobId: string;
+  prNumber?: number;
+  repoFullName?: string;
+  /** Web UI 側 `/apply/<id>` の URL。 */
+  applyUrl?: string;
+}
+
 /**
  * Regression fix: daily_report の AI 失敗を通知するためのデータ。
  * cron handler が `failCronRun` に倒す前に producer 側で 1 件 dispatch する。
@@ -254,6 +265,7 @@ export type SlackNotificationPayload =
   | { kind: "improvement_pr.failed"; data: ImprovementPrFailedData }
   | { kind: "apply.completed"; data: ApplyCompletedData }
   | { kind: "apply.failed"; data: ApplyFailedData }
+  | { kind: "apply.needs_review"; data: ApplyNeedsReviewData }
   | { kind: "cron.failed"; data: CronFailedData }
   | { kind: "rate_limit.warning"; data: RateLimitWarningData }
   | { kind: "auth.revoked"; data: AuthRevokedData };
@@ -393,6 +405,7 @@ const KIND_TITLES: Record<SlackNotificationKind, string> = {
   "improvement_pr.failed": "Improvement PR が失敗しました",
   "apply.completed": "Apply が完了しました (PAUSED)",
   "apply.failed": "Apply が失敗しました",
+  "apply.needs_review": "Apply の結果が不明です (要確認)",
   "cron.failed": "Cron handler が失敗しました",
   "rate_limit.warning": "Meta API rate limit 警告",
   "auth.revoked": "認証が失効しました",
@@ -423,6 +436,8 @@ export function buildSlackNotificationMessage(
       return buildApplyCompleted(payload.data);
     case "apply.failed":
       return buildApplyFailed(payload.data);
+    case "apply.needs_review":
+      return buildApplyNeedsReview(payload.data);
     case "cron.failed":
       return buildCronFailed(payload.data);
     case "rate_limit.warning":
@@ -750,6 +765,35 @@ function buildApplyFailed(d: ApplyFailedData): SlackBlockKitMessage {
   }
 
   return { text: fallback, blocks };
+}
+
+// ---- apply.needs_review -------------------------------------------------
+function buildApplyNeedsReview(d: ApplyNeedsReviewData): SlackBlockKitMessage {
+  const fields: { label: string; value: string }[] = [
+    { label: "Apply Job", value: d.applyJobId },
+  ];
+  if (typeof d.prNumber === "number") fields.push({ label: "PR", value: `#${d.prNumber}` });
+  if (d.repoFullName) fields.push({ label: "Repo", value: d.repoFullName });
+
+  const blocks: SlackBlockKitBlock[] = [
+    header("apply.needs_review"),
+    fieldsSection(fields),
+    {
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text:
+          "前回の実行が途中で途切れ、Meta に変更が反映されたか分かりません。" +
+          "Meta 広告マネージャで実際の状態を確認してください。",
+      },
+    },
+    context(["二重反映を防ぐため、この Apply は自動では再実行しません"]),
+  ];
+  if (d.applyUrl) {
+    blocks.push(actionsBlock([{ label: "/apply で詳細を見る", url: d.applyUrl }]));
+  }
+
+  return { text: sanitizeForSlack(`Apply 要確認 (結果不明): ${d.applyJobId}`), blocks };
 }
 
 function formatSpend(value: number, currency: string): string {

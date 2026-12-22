@@ -325,6 +325,7 @@ export async function syncAndScheduleAutomationRules(opts: {
   boss: PgBoss;
   workspaceId: string;
   env?: NodeJS.ProcessEnv;
+  now?: Date;
 }): Promise<{ loaded: number; scheduled: number }> {
   const env = opts.env ?? process.env;
   const resolved = await resolveOpsRepoLocalDirForWorkspace({
@@ -355,13 +356,16 @@ export async function syncAndScheduleAutomationRules(opts: {
   for (const row of rows) {
     if (!validRuleIds.has(row.key) || !row.enabled || !row.schedule.trim()) {
       if (row.scheduledJobId) {
-        await opts.boss
+        const cancelled = await opts.boss
           .cancel(AUTOMATION_RULE_JOB_NAME, row.scheduledJobId)
-          .catch(() => undefined);
-        await opts.prisma.automationRule.update({
-          where: { id: row.id },
-          data: { scheduledJobId: null, nextRunAt: null },
-        });
+          .then(() => true)
+          .catch(() => false);
+        if (cancelled) {
+          await opts.prisma.automationRule.update({
+            where: { id: row.id },
+            data: { scheduledJobId: null, nextRunAt: null },
+          });
+        }
       }
       continue;
     }
@@ -370,12 +374,18 @@ export async function syncAndScheduleAutomationRules(opts: {
       boss: opts.boss,
       workspaceId: opts.workspaceId,
       ruleId: row.id,
+      ...(opts.now ? { now: opts.now } : {}),
     }).catch(() => null);
     if (result) scheduled += 1;
   }
   return { loaded: yaml.rules.length, scheduled };
 }
 
+/**
+ * Ensures the rule has a reservation for its next slot. This runs on every
+ * github_poll, so a reservation that still matches the rule is left untouched:
+ * replacing one that is due or already running would drop that slot.
+ */
 export async function scheduleAutomationRuleNextRun(opts: {
   prisma: PrismaClient;
   boss: PgBoss;
@@ -394,11 +404,26 @@ export async function scheduleAutomationRuleNextRun(opts: {
     },
   });
   if (!rule || !rule.enabled || !rule.schedule.trim()) return null;
-  const nextRunAt = computeNextRunAt(rule.schedule, opts.now ?? new Date());
+  const now = opts.now ?? new Date();
+  const nextRunAt = computeNextRunAt(rule.schedule, now);
   if (rule.scheduledJobId) {
-    await opts.boss
-      .cancel(AUTOMATION_RULE_JOB_NAME, rule.scheduledJobId)
-      .catch(() => undefined);
+    // A lookup failure propagates, so an unknown reservation is never cancelled.
+    const job = await opts.boss.getJobById<ScheduledAutomationRulePayload>(
+      AUTOMATION_RULE_JOB_NAME,
+      rule.scheduledJobId
+    );
+    const reservedFor = job ? reusableReservationSlot(job, rule.schedule, now) : null;
+    if (reservedFor) return { jobId: rule.scheduledJobId, nextRunAt: reservedFor };
+    // Only cancel a live reservation, and let cancel errors propagate so we
+    // never leave an old reservation active alongside a newly created one.
+    if (
+      job &&
+      job.state !== "completed" &&
+      job.state !== "failed" &&
+      job.state !== "cancelled"
+    ) {
+      await opts.boss.cancel(AUTOMATION_RULE_JOB_NAME, rule.scheduledJobId);
+    }
   }
   const jobId = await opts.boss.send(
     AUTOMATION_RULE_JOB_NAME,
@@ -471,6 +496,23 @@ export async function runScheduledAutomationRuleJob(opts: RunAutomationRulesOnce
     }).catch(() => undefined);
     throw err;
   }
+}
+
+function reusableReservationSlot(
+  job: PgBoss.JobWithMetadata<ScheduledAutomationRulePayload>,
+  schedule: string,
+  now: Date
+): Date | null {
+  const slot = new Date(job.data?.scheduledFor);
+  if (Number.isNaN(slot.getTime())) return null;
+  // The running job reserves the next slot itself, using the latest schedule.
+  if (job.state === "active") return slot;
+  if (job.state !== "created" && job.state !== "retry") return null;
+  // Future slot: must be the next one. Due slot: must still be on the schedule.
+  const from = Math.min(now.getTime(), slot.getTime() - 1);
+  return computeNextRunAt(schedule, new Date(from)).getTime() === slot.getTime()
+    ? slot
+    : null;
 }
 
 function computeNextRunAt(cron: string, currentDate = new Date()): Date {
